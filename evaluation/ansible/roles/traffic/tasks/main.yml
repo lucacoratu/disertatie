@@ -1,0 +1,42 @@
+- name: Install the tools of the attacker
+  ansible.builtin.apt:
+    name: "{{ attacker_apt_packages }}"
+    state: present
+  when: "'attackers' in group_names"
+
+- name: Install the tools of the legitimate user
+  ansible.builtin.apt:
+    name: "{{ legitimate_user_apt_packages }}"
+    state: present
+  when: "'legitimate_users' in group_names"
+
+- name: Install Python and venv
+  ansible.builtin.apt:
+    name:
+      - python3
+      - python3-venv
+      - python3-pip
+    state: present
+
+- name: Create the Python virtual environment with the traffic packages
+  ansible.builtin.pip:
+    name: "{{ traffic_python_packages }}"
+    virtualenv: "{{ project_dir }}/venv"
+    virtualenv_command: python3 -m venv
+
+- name: Copy the traffic scripts and the payloads
+  ansible.posix.synchronize:
+    src: "{{ repository_path }}/scripts/classification/"
+    dest: "{{ project_dir }}/traffic/"
+    rsync_opts:
+      - "--exclude=__pycache__"
+
+- name: Give the SSH user the traffic directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    recurse: true
+  loop:
+    - "{{ project_dir }}/traffic"
+    - "{{ project_dir }}/venv"

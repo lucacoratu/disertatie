@@ -1,0 +1,40 @@
+- name: Create the directory of the applications
+  ansible.builtin.file:
+    path: "{{ project_dir }}/applications"
+    state: directory
+    mode: "0755"
+
+- name: Write the Compose file of the applications
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ project_dir }}/applications/docker-compose.yml"
+    mode: "0644"
+
+# The applications are recreated, so their state (for example the DVWA database) is reset
+- name: Start the vulnerable applications
+  community.docker.docker_compose_v2:
+    project_src: "{{ project_dir }}/applications"
+    pull: always
+    state: present
+    remove_orphans: true
+    recreate: always
+
+- name: Wait for the applications to answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ item.value.host_port }}/"
+    status_code: [200, 302]
+    follow_redirects: none
+  loop: "{{ applications | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: application_health
+  until: application_health.status in [200, 302]
+  retries: 60
+  delay: 5
+
+- name: Show the private addresses of the applications
+  ansible.builtin.debug:
+    msg: "{{ item.key }}: http://{{ private_ip }}:{{ item.value.host_port }} (lab network only)"
+  loop: "{{ applications | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"

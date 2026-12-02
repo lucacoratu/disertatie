@@ -1,0 +1,17 @@
+- name: Create the directory of the exporters
+  ansible.builtin.file:
+    path: "{{ project_dir }}/exporters"
+    state: directory
+    mode: "0755"
+
+- name: Write the Compose file of the exporters
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ project_dir }}/exporters/docker-compose.yml"
+    mode: "0644"
+
+- name: Start the exporters
+  community.docker.docker_compose_v2:
+    project_src: "{{ project_dir }}/exporters"
+    state: present
+    remove_orphans: true

@@ -18,15 +18,16 @@ elasticsearch_heap_size: 2g
 # The address used by the browser to open the WebSocket connection to the API
 api_public_address: "{{ central_public_ip }}"
 
-# ---------------------------------------------------------------- agents
-# The port open to the Internet on the agent virtual machines
-agent_port: 80
+# ---------------------------------------------------------------- agent virtual machine
+# The agent virtual machine runs one agent for every application (the agent forwards to a single
+# web server). The ports are set in "applications" below (agent_port) and must be in the
+# honeypot_ports of Terraform.
 # testing, waf or adaptive (adaptive needs llm_api_url)
 agent_operation_mode: waf
 agent_use_ai_classifier: true
 # svc, knn or random-forest
 agent_classifier: svc
-# 0 means one classifier process for each CPU of the virtual machine
+# 0 means one classifier process for each CPU of the virtual machine (the CPUs are shared by the agents)
 agent_classifier_processes: 0
 # The URL of the LLM API (llm/app.py), used in the adaptive mode
 llm_api_url: ""
@@ -34,12 +35,67 @@ llm_api_url: ""
 agent_ignored_rule_directories:
   - CVEs
 
-# The vulnerable applications protected by the agents
-# image: the Docker image, port: the port of the application inside the container
+# ---------------------------------------------------------------- applications virtual machine
+# The vulnerable applications, all running on the applications virtual machine
+#   image:      the Docker image
+#   port:       the port of the application inside the container
+#   host_port:  the port published on the applications virtual machine (reachable from the lab network only)
+#   agent_port: the port of the agent protecting the application on the agent virtual machine
 applications:
   dvwa:
     image: vulnerables/web-dvwa:latest
     port: 80
+    host_port: 8080
+    agent_port: 80
   juiceshop:
     image: bkimminich/juice-shop:latest
     port: 3000
+    host_port: 3000
+    agent_port: 3000
+
+# ---------------------------------------------------------------- monitoring
+# Exporters running on every virtual machine, scraped by Prometheus through the private network
+node_exporter_image: quay.io/prometheus/node-exporter:v1.8.2
+node_exporter_port: 9100
+cadvisor_image: gcr.io/cadvisor/cadvisor:v0.49.1
+cadvisor_port: 9338
+
+prometheus_image: prom/prometheus:v2.54.1
+# Must match prometheus_port in Terraform
+prometheus_port: 9090
+prometheus_retention: 30d
+prometheus_scrape_interval: 15s
+blackbox_exporter_image: prom/blackbox-exporter:v0.25.0
+# Additional URLs probed by the blackbox exporter (for example the solutions:
+# "http://10.20.0.101:80"). The agents and the applications are always probed.
+extra_probe_targets: []
+
+grafana_image: grafana/grafana:11.2.0
+# Must match grafana_port in Terraform
+grafana_port: 3000
+grafana_admin_user: admin
+grafana_admin_password: change-me
+# Dashboards downloaded from grafana.com and provisioned in Grafana (folder "Evaluation").
+# They must not need import inputs (they select the data source with a variable).
+#   id: the dashboard ID on grafana.com, revision: the pinned revision, name: the file name
+grafana_dashboards:
+  - id: 1860        # Node Exporter Full (job "node": every virtual machine)
+    revision: 46
+    name: node-exporter-full
+
+# ---------------------------------------------------------------- traffic generators
+# The attacker and the legitimate user virtual machines get the scripts and the payloads of
+# scripts/classification in {{ project_dir }}/traffic and a Python virtual environment in
+# {{ project_dir }}/venv
+traffic_python_packages:
+  - requests
+  - locust
+attacker_apt_packages:
+  - nmap
+  - sqlmap
+  - apache2-utils
+  - jq
+  - git
+legitimate_user_apt_packages:
+  - apache2-utils
+  - jq

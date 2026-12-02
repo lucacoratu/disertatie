@@ -1,20 +1,18 @@
 # Managed by Ansible (evaluation/ansible/roles/agent)
+# One agent for every application; the applications run on the applications virtual machine
+# ({{ applications_private_ip }}) and are reached through the private network.
 name: honeypot-agent
 
 services:
-  # The vulnerable application is not published, it is only reachable through the agent
-  {{ application }}:
-    image: {{ applications[application].image }}
-    restart: unless-stopped
-
-  agent:
+{% for application, settings in applications.items() %}
+  agent-{{ application }}:
     build: {{ project_dir }}/src/agent
     image: honeypot-agent:latest
-    depends_on:
-      - {{ application }}
     volumes:
       # The agent writes the UUID received from the API in its configuration
-      - ./config:/config
+      - ./config/{{ application }}:/config
     ports:
-      - "{{ agent_port }}:80"
+      - "{{ settings.agent_port }}:80"
     restart: unless-stopped
+
+{% endfor %}

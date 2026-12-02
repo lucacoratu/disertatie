@@ -1,0 +1,36 @@
+# Managed by Ansible (evaluation/ansible/roles/exporters)
+# Scraped by Prometheus on the monitoring virtual machine through the private network. The
+# security groups do not open these ports to the Internet.
+name: exporters
+
+services:
+  # Metrics of the virtual machine (CPU, memory, disk, network)
+  node-exporter:
+    image: {{ node_exporter_image }}
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=:{{ node_exporter_port }}
+    network_mode: host
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    restart: unless-stopped
+
+  # Metrics of the containers (agent, applications, solutions, ...)
+  cadvisor:
+    image: {{ cadvisor_image }}
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=10s
+    privileged: true
+    devices:
+      - /dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    ports:
+      - "{{ cadvisor_port }}:8080"
+    restart: unless-stopped

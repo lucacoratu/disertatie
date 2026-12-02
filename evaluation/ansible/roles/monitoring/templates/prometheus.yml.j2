@@ -1,0 +1,49 @@
+# Managed by Ansible (evaluation/ansible/roles/monitoring)
+global:
+  scrape_interval: {{ prometheus_scrape_interval }}
+  evaluation_interval: {{ prometheus_scrape_interval }}
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+{% for job, port in [('node', node_exporter_port), ('cadvisor', cadvisor_port)] %}
+  - job_name: {{ job }}
+    static_configs:
+{% for host in groups['all'] | sort %}
+      - targets: ["{{ hostvars[host].private_ip }}:{{ port }}"]
+        labels:
+          instance: {{ host | regex_replace('-vm$', '') }}
+          role: {{ (hostvars[host].group_names | first) | default('ungrouped') }}
+{% endfor %}
+
+{% endfor %}
+  # HTTP probes of the agents, the applications and the extra targets
+  - job_name: http
+    metrics_path: /probe
+    params:
+      module: [http_any]
+    static_configs:
+{% for application, settings in applications.items() %}
+      - targets: ["http://{{ agent_private_ip }}:{{ settings.agent_port }}/"]
+        labels:
+          target: agent-{{ application }}
+          application: {{ application }}
+      - targets: ["http://{{ applications_private_ip }}:{{ settings.host_port }}/"]
+        labels:
+          target: {{ application }}
+          application: {{ application }}
+{% endfor %}
+{% for url in extra_probe_targets %}
+      - targets: ["{{ url }}"]
+        labels:
+          target: extra
+{% endfor %}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115

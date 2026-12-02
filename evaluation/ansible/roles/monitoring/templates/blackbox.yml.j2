@@ -1,0 +1,11 @@
+# Managed by Ansible (evaluation/ansible/roles/monitoring)
+modules:
+  # Any answer of the web server is a success (the agents answer 403 to blocked requests)
+  http_any:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      follow_redirects: false
+      valid_status_codes: [200, 301, 302, 303, 307, 308, 403]
+      preferred_ip_protocol: ip4

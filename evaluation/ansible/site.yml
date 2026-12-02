@@ -1,23 +1,53 @@
 # Configures the evaluation setup:
-#   - central: Cassandra, Elasticsearch, the API and the dashboard
-#   - agents: one agent and the vulnerable application it protects (DVWA or Juice Shop)
-# Every component runs in a Docker container.
+#   - central:          Cassandra, Elasticsearch, the API and the dashboard
+#   - applications:     the vulnerable applications (DVWA and Juice Shop)
+#   - agents:           one honeypot agent for every application
+#   - monitoring:       Prometheus, the blackbox exporter and Grafana
+#   - solutions:        Docker, ready for the solutions compared with the honeypot
+#   - attackers,
+#     legitimate_users: the traffic generators
+# Every virtual machine runs the node exporter and cAdvisor. Every component runs in Docker.
 
-- name: Install Docker on all the virtual machines
+- name: Install Docker and the exporters on all the virtual machines
   hosts: all
   become: true
   roles:
     - common
+    - exporters
 
-# The central virtual machine is configured first, because the agents register to the API when they start
+# The central virtual machine is configured before the agents, because the agents register to the API when they start
 - name: Deploy the API, its databases and the dashboard
   hosts: central
   become: true
   roles:
     - central
 
-- name: Deploy the agents and the vulnerable applications
+- name: Deploy the vulnerable applications
+  hosts: applications
+  become: true
+  roles:
+    - applications
+
+- name: Deploy the agents
   hosts: agents
   become: true
   roles:
     - agent
+
+- name: Deploy Prometheus and Grafana
+  hosts: monitoring
+  become: true
+  roles:
+    - monitoring
+
+- name: Write the addresses of the targets on the solutions and the traffic generators
+  hosts: solutions:attackers:legitimate_users
+  become: true
+  roles:
+    - targets
+
+- name: Install the traffic generators
+  hosts: attackers:legitimate_users
+  become: true
+  roles:
+    - traffic

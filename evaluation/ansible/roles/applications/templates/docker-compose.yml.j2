@@ -1,0 +1,14 @@
+# Managed by Ansible (evaluation/ansible/roles/applications)
+# The applications are published on the virtual machine, but the security groups only allow the
+# lab network (the agent, the solutions and the traffic generators) to reach them.
+name: honeypot-applications
+
+services:
+{% for application, settings in applications.items() %}
+  {{ application }}:
+    image: {{ settings.image }}
+    ports:
+      - "{{ settings.host_port }}:{{ settings.port }}"
+    restart: unless-stopped
+
+{% endfor %}

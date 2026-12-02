@@ -1,0 +1,84 @@
+- name: Warn if the default Grafana password is used
+  ansible.builtin.debug:
+    msg: "Grafana uses the default admin password. Set grafana_admin_password in group_vars/all.yml (for example with ansible-vault)."
+  when: grafana_admin_password == "change-me"
+
+- name: Create the directories of the monitoring services
+  ansible.builtin.file:
+    path: "{{ project_dir }}/monitoring/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - prometheus
+    - blackbox
+    - grafana/provisioning/datasources
+    - grafana/provisioning/dashboards
+    - grafana/dashboards
+
+- name: Write the configuration files of the monitoring services
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ project_dir }}/monitoring/{{ item.dest }}"
+    mode: "0644"
+  loop:
+    - { src: prometheus.yml.j2, dest: prometheus/prometheus.yml }
+    - { src: blackbox.yml.j2, dest: blackbox/blackbox.yml }
+    - { src: datasource.yml.j2, dest: grafana/provisioning/datasources/prometheus.yml }
+    - { src: dashboards.yml.j2, dest: grafana/provisioning/dashboards/dashboards.yml }
+    - { src: docker-compose.yml.j2, dest: docker-compose.yml }
+  register: monitoring_config
+
+- name: Download the Grafana dashboards
+  ansible.builtin.get_url:
+    url: "https://grafana.com/api/dashboards/{{ item.id }}/revisions/{{ item.revision }}/download"
+    dest: "{{ project_dir }}/monitoring/grafana/dashboards/{{ item.name }}.json"
+    mode: "0644"
+  loop: "{{ grafana_dashboards }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.id }}, revision {{ item.revision }})"
+
+- name: Start Prometheus, the blackbox exporter and Grafana
+  community.docker.docker_compose_v2:
+    project_src: "{{ project_dir }}/monitoring"
+    state: present
+    remove_orphans: true
+
+# Prometheus reloads its configuration without losing the collected data
+- name: Reload the configuration of Prometheus
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ prometheus_port }}/-/reload"
+    method: POST
+  register: prometheus_reload
+  until: prometheus_reload.status == 200
+  retries: 30
+  delay: 5
+  when: monitoring_config.changed
+
+- name: Restart the blackbox exporter after a configuration change
+  ansible.builtin.command: docker compose restart blackbox-exporter
+  args:
+    chdir: "{{ project_dir }}/monitoring"
+  when: monitoring_config.results[1].changed
+
+# Grafana reads the provisioning files (data sources, dashboard providers) only when it starts;
+# the dashboard files themselves are reloaded every 30 seconds
+- name: Restart Grafana after a provisioning change
+  ansible.builtin.command: docker compose restart grafana
+  args:
+    chdir: "{{ project_dir }}/monitoring"
+  when: monitoring_config.results[2].changed or monitoring_config.results[3].changed
+
+- name: Wait for Grafana to be ready
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ grafana_port }}/api/health"
+    status_code: 200
+  register: grafana_health
+  until: grafana_health.status == 200
+  retries: 60
+  delay: 5
+
+- name: Show the addresses of the monitoring services
+  ansible.builtin.debug:
+    msg:
+      - "Grafana: http://{{ ansible_host }}:{{ grafana_port }} (user {{ grafana_admin_user }}, dashboards in the folder Evaluation)"
+      - "Prometheus: http://{{ ansible_host }}:{{ prometheus_port }}"

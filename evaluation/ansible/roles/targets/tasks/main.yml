@@ -1,0 +1,7 @@
+# The addresses of the agents, the applications and the solutions, for the traffic generators and
+# the solutions (source it with: set -a; . /opt/honeypot/targets.env; set +a)
+- name: Write the addresses of the targets
+  ansible.builtin.template:
+    src: targets.env.j2
+    dest: "{{ project_dir }}/targets.env"
+    mode: "0644"
