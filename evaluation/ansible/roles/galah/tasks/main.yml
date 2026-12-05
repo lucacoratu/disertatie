@@ -1,0 +1,96 @@
+# Galah (https://github.com/0x4D31/galah), an LLM-based web honeypot, compared with the honeypot.
+# It is built from the source of the release galah_version and uses an OpenAI-compatible server
+# (vLLM) through the openai provider. The events are written in {{ project_dir }}/galah/logs/galah.json.
+- name: Check the LLM settings
+  ansible.builtin.assert:
+    that:
+      - galah_llm_server_url | length > 0
+      - galah_llm_model | length > 0
+    fail_msg: >-
+      Set vllm_base_url (the OpenAI-compatible base URL of vLLM, for example http://<host>:8000/v1) and
+      vllm_model (the model name served by vLLM) in group_vars/all.yml
+
+- name: Create the directories of Galah
+  ansible.builtin.file:
+    path: "{{ project_dir }}/galah/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "src-{{ galah_version }}"
+    - config
+    - logs
+    - data
+
+- name: Download the source of the Galah release
+  ansible.builtin.get_url:
+    url: "{{ galah_source_url }}"
+    dest: "{{ project_dir }}/galah/galah-{{ galah_version }}.tar.gz"
+    checksum: "{{ galah_source_checksum }}"
+    mode: "0644"
+
+- name: Extract the source of the Galah release
+  ansible.builtin.unarchive:
+    src: "{{ project_dir }}/galah/galah-{{ galah_version }}.tar.gz"
+    dest: "{{ project_dir }}/galah/src-{{ galah_version }}"
+    remote_src: true
+    extra_opts:
+      - --strip-components=1
+    creates: "{{ project_dir }}/galah/src-{{ galah_version }}/go.mod"
+
+- name: Write the Dockerfile of Galah
+  ansible.builtin.template:
+    src: Dockerfile.j2
+    dest: "{{ project_dir }}/galah/src-{{ galah_version }}/Dockerfile.evaluation"
+    mode: "0644"
+
+- name: Write the configuration of Galah
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ project_dir }}/galah/config/config.yaml"
+    mode: "0644"
+
+- name: Write the Compose file of Galah
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ project_dir }}/galah/docker-compose.yml"
+    mode: "0600"
+
+- name: Check that the LLM server answers and serves the model
+  ansible.builtin.uri:
+    url: "{{ galah_llm_server_url | regex_replace('/+$', '') }}/models"
+    headers:
+      Authorization: "Bearer {{ galah_llm_api_key }}"
+    return_content: true
+    timeout: 10
+  register: galah_llm_models
+  failed_when: false
+
+- name: Warn if the LLM server cannot be used (Galah starts, but answers with errors)
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ galah_llm_server_url }}/models
+      {{ 'does not answer: ' ~ (galah_llm_models.msg | default('')) if galah_llm_models.status | default(-1) != 200
+         else 'does not list the model ' ~ galah_llm_model ~ ' (served: ' ~ (galah_llm_models.json.data | default([]) | map(attribute='id') | join(', ')) ~ ')' }}
+  when: >-
+    galah_llm_models.status | default(-1) != 200 or
+    galah_llm_model not in (galah_llm_models.json.data | default([]) | map(attribute='id') | list)
+
+- name: Build the Galah image and start Galah
+  community.docker.docker_compose_v2:
+    project_src: "{{ project_dir }}/galah"
+    build: always
+    state: present
+    remove_orphans: true
+    recreate: always
+
+- name: Wait for Galah to listen on its ports
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ item }}"
+    timeout: 120
+  loop: "{{ galah_ports }}"
+
+- name: Show the addresses of Galah
+  ansible.builtin.debug:
+    msg: "Galah {{ galah_version }}: http://{{ ansible_host }}:{{ item }} (private: http://{{ private_ip }}:{{ item }})"
+  loop: "{{ galah_ports }}"

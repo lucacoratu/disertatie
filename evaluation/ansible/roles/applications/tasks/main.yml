@@ -34,7 +34,7 @@
 
 - name: Show the private addresses of the applications
   ansible.builtin.debug:
-    msg: "{{ item.key }}: http://{{ private_ip }}:{{ item.value.host_port }} (lab network only)"
+    msg: "{{ item.key }}: http://{{ private_ip }}:{{ item.value.host_port }}"
   loop: "{{ applications | dict2items }}"
   loop_control:
     label: "{{ item.key }}"

@@ -1,0 +1,32 @@
+# Managed by Ansible (evaluation/ansible/roles/galah)
+# Galah {{ galah_version }} with an OpenAI-compatible LLM server (vLLM): {{ galah_llm_server_url }}
+name: galah
+
+services:
+  galah:
+    build:
+      context: ./src-{{ galah_version }}
+      dockerfile: Dockerfile.evaluation
+    image: galah:{{ galah_version }}
+    command:
+      - --provider=openai
+      - --model={{ galah_llm_model }}
+      - --server-url={{ galah_llm_server_url }}
+      - --temperature={{ galah_llm_temperature }}
+      - --config-file=/galah/config/config.yaml
+      - --event-log-file=/galah/logs/galah.json
+      - --cache-db-file=/galah/data/cache.db
+      - --cache-duration={{ galah_cache_duration }}
+      - --log-level={{ galah_log_level }}
+    environment:
+      # Galah refuses to start the openai provider without a key; vLLM started without --api-key ignores it
+      LLM_API_KEY: "{{ galah_llm_api_key }}"
+    volumes:
+      - ./config:/galah/config:ro
+      - ./logs:/galah/logs
+      - ./data:/galah/data
+    ports:
+{% for port in galah_ports %}
+      - "{{ port }}:{{ port }}"
+{% endfor %}
+    restart: unless-stopped

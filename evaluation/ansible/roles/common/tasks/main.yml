@@ -1,12 +1,3 @@
-- name: Wait for the virtual machine to finish booting
-  ansible.builtin.wait_for_connection:
-    timeout: 300
-
-- name: Wait for cloud-init to finish (it may still hold the apt lock)
-  ansible.builtin.command: cloud-init status --wait
-  changed_when: false
-  failed_when: false
-
 - name: Install the base packages
   ansible.builtin.apt:
     name:
@@ -48,6 +39,49 @@
       - docker-compose-plugin
     state: present
     update_cache: true
+
+# The containers (and the image builds) must use the MTU of the network: with the default MTU of
+# Docker (1500) the large packets are dropped and the downloads (go mod download, apt, pip) time out
+- name: Configure the MTU of the Docker networks
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: |
+      {
+        "mtu": {{ network_mtu }},
+        "default-network-opts": {
+          "bridge": {
+            "com.docker.network.driver.mtu": "{{ network_mtu }}"
+          }
+        }
+      }
+    mode: "0644"
+  register: docker_daemon_config
+
+# The networks of the Compose projects keep the MTU they were created with: stop the projects (the
+# volumes are kept), the roles below start them again with new networks
+- name: Find the Compose projects
+  ansible.builtin.find:
+    paths: "{{ project_dir }}"
+    patterns: docker-compose.yml
+    depth: 2
+    recurse: true
+  register: compose_projects
+  when: docker_daemon_config is changed
+
+- name: Stop the Compose projects, to create their networks again with the new MTU
+  ansible.builtin.command:
+    cmd: docker compose down --remove-orphans
+    chdir: "{{ item.path | dirname }}"
+  loop: "{{ compose_projects.files | default([]) }}"
+  loop_control:
+    label: "{{ item.path | dirname }}"
+  when: docker_daemon_config is changed
+
+- name: Restart Docker with the new MTU
+  ansible.builtin.service:
+    name: docker
+    state: restarted
+  when: docker_daemon_config is changed
 
 - name: Start Docker at boot
   ansible.builtin.service:

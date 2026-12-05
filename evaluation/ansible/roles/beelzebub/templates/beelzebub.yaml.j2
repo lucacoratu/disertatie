@@ -1,0 +1,20 @@
+# Managed by Ansible (evaluation/ansible/roles/beelzebub)
+core:
+  logging:
+    debug: false
+    debugReportCaller: false
+    # The timestamps are kept (the default configuration disables them), to correlate the events
+    logDisableTimestamp: false
+    logsPath: /logs/beelzebub.log
+  tracings:
+    rabbit-mq:
+      enabled: false
+      uri: ""
+  prometheus:
+    enabled: false
+    path: "/metrics"
+    port: ":2112"
+  beelzebub-cloud:
+    enabled: false
+    uri: ""
+    auth-token: ""

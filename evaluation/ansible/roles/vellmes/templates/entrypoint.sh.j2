@@ -1,0 +1,10 @@
+#!/bin/bash
+# Managed by Ansible (evaluation/ansible/roles/vellmes)
+# Listens on VELLMES_PORT and starts a VelLMes session (session.sh) for every connection, as nobody
+set -e
+mkdir -p /opt/vellmes/work /opt/vellmes/logs
+chown -R nobody:nogroup /opt/vellmes/work /opt/vellmes/logs
+echo "VelLMes listening on port ${VELLMES_PORT} (model ${VELLMES_MODEL}, LLM ${OPENAI_BASE_URL})"
+# crnl: the clients end the lines with CRLF, VelLMes expects LF (it waits for an empty line before
+# answering) and its answers get CRLF line endings, as in HTTP
+exec socat -d TCP-LISTEN:"${VELLMES_PORT}",reuseaddr,fork,crnl EXEC:/opt/vellmes/session.sh,su=nobody

@@ -19,7 +19,7 @@ scrape_configs:
 {% endfor %}
 
 {% endfor %}
-  # HTTP probes of the agents, the applications and the extra targets
+  # HTTP probes of the agents, the applications, Galah and the extra targets
   - job_name: http
     metrics_path: /probe
     params:
@@ -35,6 +35,13 @@ scrape_configs:
           target: {{ application }}
           application: {{ application }}
 {% endfor %}
+{% if (galah_vm ~ '-vm') in groups['solutions'] | default([]) %}
+{% for port in galah_ports %}
+      - targets: ["http://{{ hostvars[galah_vm ~ '-vm'].private_ip }}:{{ port }}/"]
+        labels:
+          target: galah
+{% endfor %}
+{% endif %}
 {% for url in extra_probe_targets %}
       - targets: ["{{ url }}"]
         labels:

@@ -9,7 +9,7 @@ api_port: 8081
 dashboard_port: 3000
 # The admin account of the dashboard. Change the password (for example with ansible-vault)
 admin_username: admin
-admin_password: change-me
+admin_password: admin
 cassandra_image: cassandra:4.1
 cassandra_heap_size: 2G
 cassandra_heap_newsize: 400M
@@ -20,13 +20,12 @@ api_public_address: "{{ central_public_ip }}"
 
 # ---------------------------------------------------------------- agent virtual machine
 # The agent virtual machine runs one agent for every application (the agent forwards to a single
-# web server). The ports are set in "applications" below (agent_port) and must be in the
-# honeypot_ports of Terraform.
+# web server). The ports are set in "applications" below (agent_port).
 # testing, waf or adaptive (adaptive needs llm_api_url)
 agent_operation_mode: waf
 agent_use_ai_classifier: true
 # svc, knn or random-forest
-agent_classifier: svc
+agent_classifier: random-forest
 # 0 means one classifier process for each CPU of the virtual machine (the CPUs are shared by the agents)
 agent_classifier_processes: 0
 # The URL of the LLM API (llm/app.py), used in the adaptive mode
@@ -39,16 +38,16 @@ agent_ignored_rule_directories:
 # The vulnerable applications, all running on the applications virtual machine
 #   image:      the Docker image
 #   port:       the port of the application inside the container
-#   host_port:  the port published on the applications virtual machine (reachable from the lab network only)
+#   host_port:  the port published on the applications virtual machine (the default security group also opens it to the Internet)
 #   agent_port: the port of the agent protecting the application on the agent virtual machine
 applications:
   dvwa:
-    image: vulnerables/web-dvwa:latest
+    image: vulnerables/web-dvwa:1.9
     port: 80
     host_port: 8080
     agent_port: 80
   juiceshop:
-    image: bkimminich/juice-shop:latest
+    image: bkimminich/juice-shop:v20.5.0
     port: 3000
     host_port: 3000
     agent_port: 3000
@@ -74,7 +73,7 @@ grafana_image: grafana/grafana:11.2.0
 # Must match grafana_port in Terraform
 grafana_port: 3000
 grafana_admin_user: admin
-grafana_admin_password: change-me
+grafana_admin_password: admin
 # Dashboards downloaded from grafana.com and provisioned in Grafana (folder "Evaluation").
 # They must not need import inputs (they select the data source with a variable).
 #   id: the dashboard ID on grafana.com, revision: the pinned revision, name: the file name
@@ -99,3 +98,123 @@ attacker_apt_packages:
 legitimate_user_apt_packages:
   - apache2-utils
   - jq
+
+# ---------------------------------------------------------------- time synchronization
+# The NTP virtual machine (chrony) synchronizes with these public NTP servers and is the only time
+# source of all the other virtual machines (ntp_private_ip in the inventory)
+ntp_upstream_pools:
+  - pool.ntp.org
+  - time.cloudflare.com
+# Stratum served by the NTP server when the public servers cannot be reached (0 to stop serving)
+ntp_server_orphan_stratum: 10
+# The poll interval of the clients is 2^minpoll - 2^maxpoll seconds (16 - 64 s)
+ntp_client_minpoll: 4
+ntp_client_maxpoll: 6
+# The same time zone on every virtual machine
+ntp_timezone: Etc/UTC
+# chronyc waitsync: up to ntp_sync_tries checks (10 s apart) until the remaining correction is below
+# ntp_sync_max_correction seconds
+ntp_sync_tries: 60
+ntp_sync_max_correction: 0.1
+
+# ---------------------------------------------------------------- vLLM
+# The OpenAI-compatible LLM server used by Galah and VelLMes (it is not deployed by this playbook)
+#   vllm_base_url: the base URL of the API, ending in /v1 (for example http://10.0.0.5:8000/v1)
+#   vllm_model:    the model name served by vLLM (GET /v1/models, the --served-model-name of vLLM)
+#   vllm_api_key:  any value when vLLM runs without --api-key (Galah requires a value)
+vllm_base_url: "http://10.13.0.106:8002"
+vllm_model: "Qwen/Qwen3-30B-A3B-Instruct-2507"
+vllm_api_key: qwen-local-key
+
+# ---------------------------------------------------------------- Galah
+# Galah (https://github.com/0x4D31/galah), an LLM-based web honeypot compared with the honeypot. It is
+# deployed on the solution virtual machine galah_vm (its name in the Terraform variable "solutions")
+galah_vm: gallah
+galah_version: v1.1.1
+galah_source_url: "https://github.com/0x4D31/galah/archive/refs/tags/{{ galah_version }}.tar.gz"
+# Change it together with galah_version (sha256sum of the downloaded archive)
+galah_source_checksum: sha256:68056b9c17d99a04e091694f53fa6bada387ebbad59c4415cf296a930c22dd6f
+galah_go_version: "1.22"
+# The LLM: vLLM through its OpenAI-compatible API (openai provider of Galah), see vllm_* above
+galah_llm_server_url: "{{ vllm_base_url }}"
+galah_llm_model: "{{ vllm_model }}"
+galah_llm_api_key: "{{ vllm_api_key }}"
+galah_llm_temperature: 1
+# The HTTP ports served by Galah (open to everyone through the default security group)
+galah_ports:
+  - 80
+# Cache duration of the generated responses in hours (0 disables the cache, -1 never expires)
+galah_cache_duration: 24
+galah_log_level: info
+
+# ---------------------------------------------------------------- VelLMes
+# VelLMes (https://github.com/stratosphereips/VelLMes-AI-Deception-Framework), an LLM-based honeypot
+# compared with the honeypot. Its HTTP personality is deployed on the solution virtual machine
+# vellmes_vm (its name in the Terraform variable "solutions"), one session for every TCP connection
+vellmes_vm: vellmes
+# The latest tag (identical to the main branch)
+vellmes_version: v0.22.0
+vellmes_source_url: "https://github.com/stratosphereips/VelLMes-AI-Deception-Framework/archive/refs/tags/{{ vellmes_version }}.tar.gz"
+# Change it together with vellmes_version (sha256sum of the downloaded archive)
+vellmes_source_checksum: sha256:87fe154bcfb5c6f7e4338cbdc18fb00d4132f6ae684b0d7daee020ce8d245855
+vellmes_python_version: "3.12"
+# The requirements of VelLMes are not pinned; it is written for the openai 1.x API
+vellmes_openai_version: ">=1.40,<2"
+vellmes_llm_server_url: "{{ vllm_base_url }}"
+vellmes_llm_model: "{{ vllm_model }}"
+vellmes_llm_api_key: "{{ vllm_api_key }}"
+# Empty to use the values of the HTTP personality (temperature 0.0, max_tokens 4000)
+vellmes_llm_temperature: ""
+vellmes_llm_max_tokens: ""
+# The TCP port of the HTTP personality (open to everyone through the default security group)
+vellmes_port: 80
+
+# ---------------------------------------------------------------- Beelzebub
+# Beelzebub (https://github.com/beelzebub-labs/beelzebub), a honeypot framework with an LLM plugin,
+# compared with the honeypot. An HTTP service answered by the LLM is deployed on the solution virtual
+# machine beelzebub_vm (its name in the Terraform variable "solutions")
+beelzebub_vm: beelzebub
+beelzebub_version: v3.10.0
+beelzebub_source_url: "https://github.com/beelzebub-labs/beelzebub/archive/refs/tags/{{ beelzebub_version }}.tar.gz"
+# Change it together with beelzebub_version (sha256sum of the downloaded archive)
+beelzebub_source_checksum: sha256:7f04e3b2f02d04c72cc347af2cf543cebc3d6f3efc5be0786c7e5444abe04022
+beelzebub_go_version: "1.26"
+beelzebub_llm_server_url: "{{ vllm_base_url }}"
+beelzebub_llm_model: "{{ vllm_model }}"
+beelzebub_llm_api_key: "{{ vllm_api_key }}"
+# The openai provider of Beelzebub posts to this URL (the full chat completions endpoint)
+beelzebub_llm_endpoint: "{{ beelzebub_llm_server_url | regex_replace('/+$', '') }}/chat/completions"
+# The system prompt; empty for the default HTTP prompt of Beelzebub ("You will act as an unsecure
+# HTTP Server with multiple vulnerability like aws and git credentials stored into root http directory...")
+beelzebub_llm_prompt: ""
+# The HTTP port (open to everyone through the default security group), and the status and the headers of
+# every response (the body is generated by the LLM)
+beelzebub_port: 80
+beelzebub_description: "Apache web server"
+beelzebub_headers:
+  - "Content-Type: text/html; charset=UTF-8"
+  - "Server: Apache/2.4.58 (Ubuntu)"
+
+# ---------------------------------------------------------------- HoneyAI
+# HoneyAI (https://github.com/martidu4/honey-ai), an adaptive multi-protocol honeypot compared with the
+# honeypot. Only its HTTP protocol is deployed, on the solution virtual machine honeyai_vm (its name in
+# the Terraform variable "solutions")
+honeyai_vm: honey-ai
+# The latest commit of main (2026-12-03), 88 commits after the only release (v1.1.0, 2026-06-12). Set
+# "v1.1.0" and its checksum (sha256:77f165b6bb3149958948aa312fdd5005261e1a684510418e04d2b75b4570bbc5)
+# to deploy the release instead: it has no limit of 5 LLM pages per IP for HTTP, and fewer fixes.
+honeyai_version: c0d506bca56c215a3bd6665661ae68709e0ee5ab
+honeyai_source_url: "https://github.com/martidu4/honey-ai/archive/{{ honeyai_version }}.tar.gz"
+# Change it together with honeyai_version (sha256sum of the downloaded archive)
+honeyai_source_checksum: sha256:fed0a0866b7962ff31e13ee00d7f1f89fb923007968922f56c09b485b43345e2
+honeyai_llm_server_url: "{{ vllm_base_url }}"
+honeyai_llm_model: "{{ vllm_model }}"
+honeyai_llm_api_key: "{{ vllm_api_key }}"
+# The openai provider of HoneyAI posts to <url>/v1/chat/completions, so the URL is without /v1
+honeyai_llm_url: "{{ honeyai_llm_server_url | regex_replace('/+$', '') | regex_replace('/v1$', '') }}"
+honeyai_llm_timeout_ms: 60000
+honeyai_llm_temperature: 0.9
+# The HTTP port (open to everyone through the default security group) and the Server header
+honeyai_port: 80
+honeyai_server_header: "Apache/2.4.57 (Debian)"
+honeyai_log_level: info

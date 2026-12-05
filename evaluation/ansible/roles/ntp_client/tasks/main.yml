@@ -1,0 +1,51 @@
+# Synchronizes the clock with the NTP server of the setup (ntp_private_ip, written in the inventory
+# by Terraform). Only this server is used, so that all the virtual machines share the same time
+# source and the timestamps of their logs and metrics can be correlated.
+- name: Read the time zone
+  ansible.builtin.command: timedatectl show --property=Timezone --value
+  register: ntp_current_timezone
+  changed_when: false
+
+- name: Set the time zone
+  ansible.builtin.command: timedatectl set-timezone {{ ntp_timezone }}
+  when: ntp_current_timezone.stdout != ntp_timezone
+
+- name: Install chrony (it replaces systemd-timesyncd)
+  ansible.builtin.apt:
+    name: chrony
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Stop systemd-timesyncd, if it is still installed
+  ansible.builtin.service:
+    name: systemd-timesyncd
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: Write the chrony configuration
+  ansible.builtin.template:
+    src: chrony.conf.j2
+    dest: /etc/chrony/chrony.conf
+    mode: "0644"
+  notify: Restart chrony
+
+- name: Start chrony at boot
+  ansible.builtin.service:
+    name: chrony
+    state: started
+    enabled: true
+
+- name: Apply the configuration before waiting for the synchronization
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait until the clock is synchronized with the NTP server
+  ansible.builtin.command: chronyc waitsync {{ ntp_sync_tries }} {{ ntp_sync_max_correction }}
+  changed_when: false
+
+- name: Check that the NTP server is the selected time source
+  ansible.builtin.command: chronyc -n sources
+  register: ntp_sources
+  changed_when: false
+  failed_when: ("^* " ~ ntp_private_ip) not in ntp_sources.stdout

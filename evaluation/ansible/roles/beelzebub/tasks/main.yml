@@ -1,0 +1,131 @@
+# Beelzebub (https://github.com/beelzebub-labs/beelzebub), a low-code honeypot framework with an LLM
+# plugin, compared with the honeypot. Only an HTTP service is deployed: every request is answered by the
+# LLM (LLMHoneypot plugin, openai provider) through the OpenAI-compatible API of vLLM. It is built from
+# the source of the release beelzebub_version. The events are written in
+# {{ project_dir }}/beelzebub/logs/beelzebub.log (JSON, one event per line).
+- name: Check the LLM settings
+  ansible.builtin.assert:
+    that:
+      - beelzebub_llm_server_url | length > 0
+      - beelzebub_llm_model | length > 0
+    fail_msg: >-
+      Set vllm_base_url (the OpenAI-compatible base URL of vLLM, for example http://<host>:8000/v1) and
+      vllm_model (the model name served by vLLM) in group_vars/all.yml
+
+- name: Create the directories of Beelzebub
+  ansible.builtin.file:
+    path: "{{ project_dir }}/beelzebub/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "src-{{ beelzebub_version }}"
+    - configurations/services
+    - logs
+
+- name: Download the source of the Beelzebub release
+  ansible.builtin.get_url:
+    url: "{{ beelzebub_source_url }}"
+    dest: "{{ project_dir }}/beelzebub/beelzebub-{{ beelzebub_version }}.tar.gz"
+    checksum: "{{ beelzebub_source_checksum }}"
+    mode: "0644"
+
+- name: Extract the source of the Beelzebub release
+  ansible.builtin.unarchive:
+    src: "{{ project_dir }}/beelzebub/beelzebub-{{ beelzebub_version }}.tar.gz"
+    dest: "{{ project_dir }}/beelzebub/src-{{ beelzebub_version }}"
+    remote_src: true
+    extra_opts:
+      - --strip-components=1
+    creates: "{{ project_dir }}/beelzebub/src-{{ beelzebub_version }}/go.mod"
+
+- name: Write the Dockerfile of Beelzebub
+  ansible.builtin.template:
+    src: Dockerfile.j2
+    dest: "{{ project_dir }}/beelzebub/src-{{ beelzebub_version }}/Dockerfile.evaluation"
+    mode: "0644"
+
+- name: Write the core configuration of Beelzebub
+  ansible.builtin.template:
+    src: beelzebub.yaml.j2
+    dest: "{{ project_dir }}/beelzebub/configurations/beelzebub.yaml"
+    mode: "0644"
+
+# Only the HTTP service of this role is loaded (not the example services of the release)
+- name: Find the other service configurations
+  ansible.builtin.find:
+    paths: "{{ project_dir }}/beelzebub/configurations/services"
+    excludes: "http-{{ beelzebub_port }}.yaml"
+  register: beelzebub_other_services
+
+- name: Remove the other service configurations
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ beelzebub_other_services.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+
+- name: Write the HTTP service configuration
+  ansible.builtin.template:
+    src: http.yaml.j2
+    dest: "{{ project_dir }}/beelzebub/configurations/services/http-{{ beelzebub_port }}.yaml"
+    mode: "0644"
+
+- name: Write the Compose file of Beelzebub
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ project_dir }}/beelzebub/docker-compose.yml"
+    mode: "0600"
+
+- name: Check that the LLM server answers and serves the model
+  ansible.builtin.uri:
+    url: "{{ beelzebub_llm_server_url | regex_replace('/+$', '') }}/models"
+    headers:
+      Authorization: "Bearer {{ beelzebub_llm_api_key }}"
+    return_content: true
+    timeout: 10
+  register: beelzebub_llm_models
+  failed_when: false
+
+- name: Warn if the LLM server cannot be used (Beelzebub starts, but answers with errors)
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ beelzebub_llm_server_url }}/models
+      {{ 'does not answer: ' ~ (beelzebub_llm_models.msg | default('')) if beelzebub_llm_models.status | default(-1) != 200
+         else 'does not list the model ' ~ beelzebub_llm_model ~ ' (served: ' ~ (beelzebub_llm_models.json.data | default([]) | map(attribute='id') | join(', ')) ~ ')' }}
+  when: >-
+    beelzebub_llm_models.status | default(-1) != 200 or
+    beelzebub_llm_model not in (beelzebub_llm_models.json.data | default([]) | map(attribute='id') | list)
+
+- name: Build the Beelzebub image
+  ansible.builtin.command:
+    cmd: docker compose build
+    chdir: "{{ project_dir }}/beelzebub"
+  changed_when: true
+
+# Beelzebub exits at startup if a configuration is invalid; check it first for a clear error
+- name: Validate the configuration of Beelzebub
+  ansible.builtin.command:
+    cmd: >-
+      docker compose run --rm --no-deps --entrypoint /beelzebub beelzebub validate
+      --conf-core /configurations/beelzebub.yaml --conf-services /configurations/services/
+    chdir: "{{ project_dir }}/beelzebub"
+  changed_when: false
+
+- name: Start Beelzebub
+  community.docker.docker_compose_v2:
+    project_src: "{{ project_dir }}/beelzebub"
+    build: never
+    state: present
+    remove_orphans: true
+    recreate: always
+
+- name: Wait for Beelzebub to listen on its port
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ beelzebub_port }}"
+    timeout: 120
+
+- name: Show the address of Beelzebub
+  ansible.builtin.debug:
+    msg: "Beelzebub {{ beelzebub_version }} (HTTP): http://{{ ansible_host }}:{{ beelzebub_port }} (private: http://{{ private_ip }}:{{ beelzebub_port }})"

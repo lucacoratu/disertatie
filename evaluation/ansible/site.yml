@@ -1,12 +1,54 @@
 # Configures the evaluation setup:
+#   - ntp:              the NTP server (chrony), the time source of all the other virtual machines
 #   - central:          Cassandra, Elasticsearch, the API and the dashboard
 #   - applications:     the vulnerable applications (DVWA and Juice Shop)
 #   - agents:           one honeypot agent for every application
 #   - monitoring:       Prometheus, the blackbox exporter and Grafana
-#   - solutions:        Docker, ready for the solutions compared with the honeypot
+#   - solutions:        Docker, ready for the solutions compared with the honeypot; Galah on galah_vm, VelLMes on vellmes_vm,
+#                       Beelzebub on beelzebub_vm, HoneyAI on honeyai_vm
 #   - attackers,
 #     legitimate_users: the traffic generators
 # Every virtual machine runs the node exporter and cAdvisor. Every component runs in Docker.
+# The clocks are synchronized first, so that the timestamps of all the logs and metrics can be correlated.
+
+- name: Wait for the virtual machines to boot
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Wait for the virtual machine to finish booting
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Wait for cloud-init to finish (it may still hold the apt lock)
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+      failed_when: false
+
+    # The MTU of the network (network_mtu, set by Terraform) is given by DHCP only when the lease is
+    # renewed, so it is applied now: with a larger MTU the HTTPS downloads time out
+    - name: Set the MTU of the network interface
+      ansible.builtin.shell: |
+        set -e
+        interface="$(ip route show default | awk '{print $5; exit}')"
+        if [ "$(cat /sys/class/net/${interface}/mtu)" -gt {{ network_mtu }} ]; then
+          ip link set dev "${interface}" mtu {{ network_mtu }}
+          echo "changed ${interface}"
+        fi
+      register: interface_mtu
+      changed_when: interface_mtu.stdout is search('changed')
+
+- name: Deploy the NTP server
+  hosts: ntp
+  become: true
+  roles:
+    - ntp_server
+
+- name: Synchronize the clocks with the NTP server
+  hosts: all:!ntp
+  become: true
+  roles:
+    - ntp_client
 
 - name: Install Docker and the exporters on all the virtual machines
   hosts: all
@@ -39,6 +81,46 @@
   become: true
   roles:
     - monitoring
+
+- name: Deploy Galah on its solution virtual machine
+  hosts: solutions
+  become: true
+  tags: [llm_honeypots, galah]
+  tasks:
+    - name: Deploy Galah
+      ansible.builtin.include_role:
+        name: galah
+      when: inventory_hostname == galah_vm ~ '-vm'
+
+- name: Deploy VelLMes on its solution virtual machine
+  hosts: solutions
+  become: true
+  tags: [llm_honeypots, vellmes]
+  tasks:
+    - name: Deploy VelLMes
+      ansible.builtin.include_role:
+        name: vellmes
+      when: inventory_hostname == vellmes_vm ~ '-vm'
+
+- name: Deploy Beelzebub on its solution virtual machine
+  hosts: solutions
+  become: true
+  tags: [llm_honeypots, beelzebub]
+  tasks:
+    - name: Deploy Beelzebub
+      ansible.builtin.include_role:
+        name: beelzebub
+      when: inventory_hostname == beelzebub_vm ~ '-vm'
+
+- name: Deploy HoneyAI on its solution virtual machine
+  hosts: solutions
+  become: true
+  tags: [llm_honeypots, honeyai]
+  tasks:
+    - name: Deploy HoneyAI
+      ansible.builtin.include_role:
+        name: honeyai
+      when: inventory_hostname == honeyai_vm ~ '-vm'
 
 - name: Write the addresses of the targets on the solutions and the traffic generators
   hosts: solutions:attackers:legitimate_users

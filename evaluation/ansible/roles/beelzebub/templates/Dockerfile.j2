@@ -1,0 +1,16 @@
+# Managed by Ansible (evaluation/ansible/roles/beelzebub)
+# Beelzebub {{ beelzebub_version }} built from the source of the GitHub release. The upstream Dockerfile
+# uses golang:alpine (unpinned); the Go version is pinned here (go.mod needs Go 1.26). No external
+# plugins are installed (configurations/plugins.yaml of the release is empty).
+FROM golang:{{ beelzebub_go_version }}-alpine AS build
+ENV CGO_ENABLED=0 GOOS=linux
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN go build -trimpath -ldflags "-s -w" -o /dist/beelzebub .
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /dist/beelzebub /beelzebub
+ENTRYPOINT ["/beelzebub", "run", "--conf-core", "/configurations/beelzebub.yaml", "--conf-services", "/configurations/services/"]

@@ -1,0 +1,19 @@
+# Managed by Ansible (evaluation/ansible/roles/beelzebub)
+# Beelzebub {{ beelzebub_version }}, HTTP service with an OpenAI-compatible LLM server (vLLM): {{ beelzebub_llm_endpoint }}
+name: beelzebub
+
+services:
+  beelzebub:
+    build:
+      context: ./src-{{ beelzebub_version }}
+      dockerfile: Dockerfile.evaluation
+    image: beelzebub:{{ beelzebub_version }}
+    environment:
+      # Beelzebub refuses to call the openai provider without a key; vLLM started without --api-key ignores it
+      OPEN_AI_SECRET_KEY: "{{ beelzebub_llm_api_key }}"
+    volumes:
+      - ./configurations:/configurations:ro
+      - ./logs:/logs
+    ports:
+      - "{{ beelzebub_port }}:{{ beelzebub_port }}"
+    restart: unless-stopped

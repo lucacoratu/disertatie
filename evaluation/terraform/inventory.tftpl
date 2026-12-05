@@ -9,6 +9,9 @@ ${name}-vm ansible_host=${vm.public_ip} private_ip=${vm.private_ip}
 [all:vars]
 ansible_user=${ssh_user}
 ansible_ssh_private_key_file=${private_key_path}
+subnet_cidr=${subnet_cidr}
+network_mtu=${network_mtu}
+ntp_private_ip=${addresses["ntp"].private_ip}
 central_public_ip=${addresses["central"].public_ip}
 central_private_ip=${addresses["central"].private_ip}
 agent_public_ip=${addresses["agent"].public_ip}

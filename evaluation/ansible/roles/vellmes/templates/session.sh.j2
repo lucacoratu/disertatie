@@ -1,0 +1,21 @@
+#!/bin/bash
+# Managed by Ansible (evaluation/ansible/roles/vellmes)
+# One VelLMes session on the stdin and stdout of a TCP connection (started by socat).
+#   - work/historyHTTP.txt: the conversation history, shared by the sessions (VelLMes continues it)
+#   - work/logHTTP.txt:     the errors of VelLMes (for example when the LLM cannot be reached)
+#   - logs/connections.log: one line for every connection
+#   - logs/sessions/:       the output sent to every connection
+cd /opt/vellmes/work || exit 1
+mkdir -p /opt/vellmes/logs/sessions
+peer="${SOCAT_PEERADDR:-unknown}:${SOCAT_PEERPORT:-0}"
+timestamp="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+echo "${timestamp} connection from ${peer}" >> /opt/vellmes/logs/connections.log
+
+args=(-e /opt/vellmes/.env -c "/opt/vellmes/src/VelLMes Configuration Files/configHTTP.yml" -m "${VELLMES_MODEL}")
+[ -n "${VELLMES_TEMPERATURE}" ] && args+=(-t "${VELLMES_TEMPERATURE}")
+[ -n "${VELLMES_MAX_TOKENS}" ] && args+=(-mt "${VELLMES_MAX_TOKENS}")
+
+# -u: no output buffering, the responses must reach the client immediately
+# -W: VelLMes.py has an invalid escape sequence ("\q") which only produces a warning
+python -u -W ignore::SyntaxWarning /opt/vellmes/src/VelLMes.py "${args[@]}" 2>> /opt/vellmes/logs/stderr.log \
+  | tee -a "/opt/vellmes/logs/sessions/${timestamp}_${peer//:/_}.log"

@@ -28,6 +28,11 @@ output "prometheus_url" {
   value       = "http://${local.addresses["monitoring"].public_ip}:${var.prometheus_port}"
 }
 
+output "ntp_private_ip" {
+  description = "The private address of the NTP server used by all the other virtual machines"
+  value       = local.addresses["ntp"].private_ip
+}
+
 output "vms" {
   description = "All the virtual machines with their Ansible group, role and addresses"
   value       = local.addresses

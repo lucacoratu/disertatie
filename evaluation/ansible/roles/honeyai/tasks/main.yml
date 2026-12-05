@@ -1,0 +1,134 @@
+# HoneyAI (https://github.com/martidu4/honey-ai), an adaptive multi-protocol honeypot, compared with the
+# honeypot. Only its HTTP protocol is enabled: unknown requests are answered by the LLM (openai provider)
+# through the OpenAI-compatible API of vLLM. It is built with the Dockerfile of the repository from the
+# source of honeyai_version. The events are written in {{ project_dir }}/honeyai/logs/events.json
+# (JSON lines) and the application log in {{ project_dir }}/honeyai/logs/honeyai.log.
+- name: Check the LLM settings
+  ansible.builtin.assert:
+    that:
+      - honeyai_llm_server_url | length > 0
+      - honeyai_llm_model | length > 0
+    fail_msg: >-
+      Set vllm_base_url (the OpenAI-compatible base URL of vLLM, for example http://<host>:8000/v1) and
+      vllm_model (the model name served by vLLM) in group_vars/all.yml
+
+- name: Create the directories of HoneyAI
+  ansible.builtin.file:
+    path: "{{ project_dir }}/honeyai/src-{{ honeyai_version }}"
+    state: directory
+    mode: "0755"
+
+# The container runs as the user honeyai (UID 1000 in the image) and writes its logs here
+- name: Create the log directory of HoneyAI
+  ansible.builtin.file:
+    path: "{{ project_dir }}/honeyai/logs"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: "0755"
+
+- name: Download the source of HoneyAI
+  ansible.builtin.get_url:
+    url: "{{ honeyai_source_url }}"
+    dest: "{{ project_dir }}/honeyai/honeyai-{{ honeyai_version }}.tar.gz"
+    checksum: "{{ honeyai_source_checksum }}"
+    mode: "0644"
+
+- name: Extract the source of HoneyAI
+  ansible.builtin.unarchive:
+    src: "{{ project_dir }}/honeyai/honeyai-{{ honeyai_version }}.tar.gz"
+    dest: "{{ project_dir }}/honeyai/src-{{ honeyai_version }}"
+    remote_src: true
+    extra_opts:
+      - --strip-components=1
+    creates: "{{ project_dir }}/honeyai/src-{{ honeyai_version }}/server.js"
+
+# The configuration is the example of the release with these changes: only HTTP, the LLM, no reporting
+- name: Read the example configuration of the release
+  ansible.builtin.slurp:
+    src: "{{ project_dir }}/honeyai/src-{{ honeyai_version }}/config.example.yaml"
+  register: honeyai_example_config
+
+- name: Parse the example configuration
+  ansible.builtin.set_fact:
+    honeyai_example: "{{ honeyai_example_config.content | b64decode | from_yaml }}"
+    honeyai_protocols: {}
+
+- name: Enable only the HTTP protocol
+  ansible.builtin.set_fact:
+    honeyai_protocols: "{{ honeyai_protocols | combine({item: {'enabled': item == 'http'}}) }}"
+  loop: "{{ honeyai_example.protocols.keys() | list }}"
+
+- name: Build the configuration of HoneyAI
+  ansible.builtin.set_fact:
+    honeyai_config: >-
+      {{ honeyai_example | combine({
+           'ai': {
+             'provider': 'openai',
+             'url': honeyai_llm_url,
+             'model': honeyai_llm_model,
+             'timeout': honeyai_llm_timeout_ms,
+             'temperature': honeyai_llm_temperature,
+           },
+           'protocols': honeyai_protocols | combine({'http': {'port': 8081, 'fake_server_header': honeyai_server_header}}, recursive=true),
+           'reporting': {'enabled': false, 'port_map': {8081: honeyai_port}},
+           'backfire': {'enabled': false},
+           'notifications': {'telegram': {'enabled': false}},
+           'logging': {'level': honeyai_log_level, 'file': './logs/honeyai.log', 'events_file': './logs/events.json'},
+         }, recursive=true) }}
+
+- name: Write the configuration of HoneyAI
+  ansible.builtin.copy:
+    dest: "{{ project_dir }}/honeyai/config.yaml"
+    content: |
+      # Managed by Ansible (evaluation/ansible/roles/honeyai): config.example.yaml of {{ honeyai_version }}
+      # with only HTTP enabled, the openai provider (vLLM) and no reporting to external platforms
+      {{ honeyai_config | to_nice_yaml(indent=2, width=1000) }}
+    mode: "0644"
+
+- name: Write the Compose file of HoneyAI
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ project_dir }}/honeyai/docker-compose.yml"
+    mode: "0600"
+
+- name: Check that the LLM server answers and serves the model
+  ansible.builtin.uri:
+    url: "{{ honeyai_llm_url }}/v1/models"
+    headers:
+      Authorization: "Bearer {{ honeyai_llm_api_key }}"
+    return_content: true
+    timeout: 10
+  register: honeyai_llm_models
+  failed_when: false
+
+- name: Warn if the LLM server cannot be used (HoneyAI starts, but serves its static fallback pages)
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ honeyai_llm_url }}/v1/models
+      {{ 'does not answer: ' ~ (honeyai_llm_models.msg | default('')) if honeyai_llm_models.status | default(-1) != 200
+         else 'does not list the model ' ~ honeyai_llm_model ~ ' (served: ' ~ (honeyai_llm_models.json.data | default([]) | map(attribute='id') | join(', ')) ~ ')' }}
+  when: >-
+    honeyai_llm_models.status | default(-1) != 200 or
+    honeyai_llm_model not in (honeyai_llm_models.json.data | default([]) | map(attribute='id') | list)
+
+- name: Build the HoneyAI image and start HoneyAI
+  community.docker.docker_compose_v2:
+    project_src: "{{ project_dir }}/honeyai"
+    build: always
+    state: present
+    remove_orphans: true
+    recreate: always
+
+- name: Wait for HoneyAI to answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ honeyai_port }}/health"
+    status_code: 200
+  register: honeyai_health
+  until: honeyai_health.status == 200
+  retries: 30
+  delay: 3
+
+- name: Show the address of HoneyAI
+  ansible.builtin.debug:
+    msg: "HoneyAI {{ honeyai_version[:12] }} (HTTP): http://{{ ansible_host }}:{{ honeyai_port }} (private: http://{{ private_ip }}:{{ honeyai_port }})"

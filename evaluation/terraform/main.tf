@@ -2,6 +2,17 @@ data "openstack_networking_network_v2" "external" {
   name = var.external_network_name
 }
 
+# The project of the credentials, used to find its own "default" security group (an admin user can
+# see the "default" security groups of all the projects)
+data "openstack_identity_auth_scope_v3" "current" {
+  name = "current"
+}
+
+data "openstack_networking_secgroup_v2" "default" {
+  name      = "default"
+  tenant_id = data.openstack_identity_auth_scope_v3.current.project_id
+}
+
 data "openstack_images_image_v2" "image" {
   name        = var.image_name
   most_recent = true
@@ -11,101 +22,87 @@ data "openstack_images_image_v2" "image" {
 # Every virtual machine is described here once; the ports, the instances, the floating IPs, the
 # Ansible inventory and the outputs are generated from this map.
 #   group:           the Ansible inventory group
-#   host:            the host number in the subnet (fixed private address = cidrhost(subnet_cidr, host))
-#   security_groups: the security groups of the port, in addition to "lab" (all except central)
+# Every virtual machine uses only the "default" security group of the project (no rules are created:
+# its ingress rules are expected to allow all the traffic)
 locals {
   fixed_vms = {
+    ntp = {
+      group       = "ntp"
+      description = "NTP server (chrony): the time source of all the other virtual machines"
+      flavor      = var.ntp_flavor
+      volume_size = var.ntp_volume_size
+    }
     central = {
-      group           = "central"
-      description     = "Backend: API, Cassandra, Elasticsearch and dashboard"
-      flavor          = var.central_flavor
-      volume_size     = var.central_volume_size
-      host            = 10
-      security_groups = [openstack_networking_secgroup_v2.central.id]
+      group       = "central"
+      description = "Backend: API, Cassandra, Elasticsearch and dashboard"
+      flavor      = var.central_flavor
+      volume_size = var.central_volume_size
     }
     agent = {
-      group           = "agents"
-      description     = "Honeypot agent"
-      flavor          = var.agent_flavor
-      volume_size     = var.agent_volume_size
-      host            = 20
-      security_groups = [openstack_networking_secgroup_v2.lab.id, openstack_networking_secgroup_v2.agent.id]
+      group       = "agents"
+      description = "Honeypot agent"
+      flavor      = var.agent_flavor
+      volume_size = var.agent_volume_size
     }
     applications = {
-      group           = "applications"
-      description     = "Vulnerable applications: DVWA and Juice Shop"
-      flavor          = var.applications_flavor
-      volume_size     = var.applications_volume_size
-      host            = 30
-      security_groups = [openstack_networking_secgroup_v2.lab.id]
+      group       = "applications"
+      description = "Vulnerable applications: DVWA and Juice Shop"
+      flavor      = var.applications_flavor
+      volume_size = var.applications_volume_size
     }
     monitoring = {
-      group           = "monitoring"
-      description     = "Prometheus and Grafana"
-      flavor          = var.monitoring_flavor
-      volume_size     = var.monitoring_volume_size
-      host            = 40
-      security_groups = [openstack_networking_secgroup_v2.lab.id, openstack_networking_secgroup_v2.monitoring.id]
+      group       = "monitoring"
+      description = "Prometheus and Grafana"
+      flavor      = var.monitoring_flavor
+      volume_size = var.monitoring_volume_size
     }
     attacker = {
-      group           = "attackers"
-      description     = "Attack traffic generator"
-      flavor          = var.attacker_flavor
-      volume_size     = var.attacker_volume_size
-      host            = 50
-      security_groups = [openstack_networking_secgroup_v2.lab.id]
+      group       = "attackers"
+      description = "Attack traffic generator"
+      flavor      = var.attacker_flavor
+      volume_size = var.attacker_volume_size
     }
     legitimate-user = {
-      group           = "legitimate_users"
-      description     = "Legitimate traffic generator"
-      flavor          = var.legitimate_user_flavor
-      volume_size     = var.legitimate_user_volume_size
-      host            = 60
-      security_groups = [openstack_networking_secgroup_v2.lab.id]
+      group       = "legitimate_users"
+      description = "Legitimate traffic generator"
+      flavor      = var.legitimate_user_flavor
+      volume_size = var.legitimate_user_volume_size
     }
   }
 
-  # The virtual machines of the other solutions which are compared with the honeypot (.101, .102, ...)
+  # The virtual machines of the other solutions which are compared with the honeypot
   solution_vms = {
     for index, name in var.solutions : name => {
-      group           = "solutions"
-      description     = "Solution used for comparison"
-      flavor          = var.solution_flavor
-      volume_size     = var.solution_volume_size
-      host            = 101 + index
-      security_groups = [openstack_networking_secgroup_v2.lab.id, openstack_networking_secgroup_v2.solution.id]
+      group       = "solutions"
+      description = "Solution used for comparison"
+      flavor      = var.solution_flavor
+      volume_size = var.solution_volume_size
     }
   }
 
   vms = merge(local.fixed_vms, local.solution_vms)
 
   # The order of the groups in the generated inventory
-  inventory_groups = ["central", "agents", "applications", "solutions", "monitoring", "attackers", "legitimate_users"]
+  inventory_groups = ["ntp", "central", "agents", "applications", "solutions", "monitoring", "attackers", "legitimate_users"]
 }
 
 # ---------------------------------------------------------------- network
 resource "openstack_networking_network_v2" "private" {
-  name           = "${var.name_prefix}-network"
+  name           = var.network_name
   admin_state_up = true
+  mtu            = var.network_mtu
 }
 
 resource "openstack_networking_subnet_v2" "private" {
-  name            = "${var.name_prefix}-subnet"
+  name            = var.subnet_router_name
   network_id      = openstack_networking_network_v2.private.id
   cidr            = var.subnet_cidr
   ip_version      = 4
   dns_nameservers = var.dns_nameservers
-
-  # The addresses given by DHCP (router, DHCP server) are kept away from the fixed addresses of the
-  # virtual machines (.10 - .110)
-  allocation_pool {
-    start = cidrhost(var.subnet_cidr, 200)
-    end   = cidrhost(var.subnet_cidr, 250)
-  }
 }
 
 resource "openstack_networking_router_v2" "router" {
-  name                = "${var.name_prefix}-router"
+  name                = var.subnet_router_name
   admin_state_up      = true
   external_network_id = data.openstack_networking_network_v2.external.id
 }
@@ -115,142 +112,23 @@ resource "openstack_networking_router_interface_v2" "router" {
   subnet_id = openstack_networking_subnet_v2.private.id
 }
 
-# ---------------------------------------------------------------- security groups
-# central: SSH, dashboard and API for the administrators, API for the agent, everything for the
-# monitoring virtual machine (exporters). The other lab machines (for example the attacker) cannot
-# reach it, because the API endpoints used by the agents are not authenticated.
-resource "openstack_networking_secgroup_v2" "central" {
-  name        = "${var.name_prefix}-central"
-  description = "Central virtual machine: SSH, dashboard and API for the administrators, API for the agent, metrics for the monitoring"
-}
-
-resource "openstack_networking_secgroup_rule_v2" "central_admin" {
-  for_each = {
-    for pair in setproduct(var.admin_cidrs, [22, 3000, 8081]) : "${pair[0]}-${pair[1]}" => pair
-  }
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  protocol          = "tcp"
-  port_range_min    = each.value[1]
-  port_range_max    = each.value[1]
-  remote_ip_prefix  = each.value[0]
-  security_group_id = openstack_networking_secgroup_v2.central.id
-}
-
-# The agent sends the logs to the API through the private network
-resource "openstack_networking_secgroup_rule_v2" "central_agent" {
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  protocol          = "tcp"
-  port_range_min    = 8081
-  port_range_max    = 8081
-  remote_group_id   = openstack_networking_secgroup_v2.agent.id
-  security_group_id = openstack_networking_secgroup_v2.central.id
-}
-
-# Prometheus scrapes the exporters of the central virtual machine
-resource "openstack_networking_secgroup_rule_v2" "central_monitoring" {
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  remote_group_id   = openstack_networking_secgroup_v2.monitoring.id
-  security_group_id = openstack_networking_secgroup_v2.central.id
-}
-
-# lab: every virtual machine except central. The members reach each other on all the ports
-# (attacker and legitimate user -> agent, solutions and applications; agent and solutions ->
-# applications; monitoring -> exporters) and the administrators reach them through SSH.
-resource "openstack_networking_secgroup_v2" "lab" {
-  name        = "${var.name_prefix}-lab"
-  description = "Lab virtual machines: all the traffic between them, SSH for the administrators"
-}
-
-resource "openstack_networking_secgroup_rule_v2" "lab_internal" {
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  remote_group_id   = openstack_networking_secgroup_v2.lab.id
-  security_group_id = openstack_networking_secgroup_v2.lab.id
-}
-
-resource "openstack_networking_secgroup_rule_v2" "lab_ssh" {
-  for_each          = toset(var.admin_cidrs)
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  protocol          = "tcp"
-  port_range_min    = 22
-  port_range_max    = 22
-  remote_ip_prefix  = each.value
-  security_group_id = openstack_networking_secgroup_v2.lab.id
-}
-
-# agent: the honeypot ports are open to everyone
-resource "openstack_networking_secgroup_v2" "agent" {
-  name        = "${var.name_prefix}-agent"
-  description = "Agent virtual machine: honeypot ports for everyone"
-}
-
-resource "openstack_networking_secgroup_rule_v2" "agent_honeypot" {
-  for_each          = toset([for port in var.honeypot_ports : tostring(port)])
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  protocol          = "tcp"
-  port_range_min    = tonumber(each.value)
-  port_range_max    = tonumber(each.value)
-  remote_ip_prefix  = "0.0.0.0/0"
-  security_group_id = openstack_networking_secgroup_v2.agent.id
-}
-
-# solution: the public ports of the compared solutions
-resource "openstack_networking_secgroup_v2" "solution" {
-  name        = "${var.name_prefix}-solution"
-  description = "Solution virtual machines: public ports for everyone"
-}
-
-resource "openstack_networking_secgroup_rule_v2" "solution_public" {
-  for_each          = toset([for port in var.solution_public_ports : tostring(port)])
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  protocol          = "tcp"
-  port_range_min    = tonumber(each.value)
-  port_range_max    = tonumber(each.value)
-  remote_ip_prefix  = "0.0.0.0/0"
-  security_group_id = openstack_networking_secgroup_v2.solution.id
-}
-
-# monitoring: Grafana and Prometheus for the administrators
-resource "openstack_networking_secgroup_v2" "monitoring" {
-  name        = "${var.name_prefix}-monitoring"
-  description = "Monitoring virtual machine: Grafana and Prometheus for the administrators"
-}
-
-resource "openstack_networking_secgroup_rule_v2" "monitoring_admin" {
-  for_each = {
-    for pair in setproduct(var.admin_cidrs, [var.grafana_port, var.prometheus_port]) : "${pair[0]}-${pair[1]}" => pair
-  }
-  direction         = "ingress"
-  ethertype         = "IPv4"
-  protocol          = "tcp"
-  port_range_min    = each.value[1]
-  port_range_max    = each.value[1]
-  remote_ip_prefix  = each.value[0]
-  security_group_id = openstack_networking_secgroup_v2.monitoring.id
-}
-
 # ---------------------------------------------------------------- key pair
 resource "openstack_compute_keypair_v2" "key" {
   name       = "${var.name_prefix}-key"
   public_key = file(pathexpand(var.public_key_path))
 }
 
-# ---------------------------------------------------------------- ports (fixed private addresses)
+# ---------------------------------------------------------------- ports
+# The private address of every virtual machine is allocated by OpenStack (DHCP) from the subnet; it is
+# read from the port and written in the Ansible inventory (private_ip)
 resource "openstack_networking_port_v2" "vm" {
   for_each           = local.vms
   name               = "${var.name_prefix}-${each.key}"
   network_id         = openstack_networking_network_v2.private.id
-  security_group_ids = each.value.security_groups
+  security_group_ids = [data.openstack_networking_secgroup_v2.default.id]
 
   fixed_ip {
-    subnet_id  = openstack_networking_subnet_v2.private.id
-    ip_address = cidrhost(var.subnet_cidr, each.value.host)
+    subnet_id = openstack_networking_subnet_v2.private.id
   }
 }
 
@@ -315,6 +193,8 @@ resource "local_file" "inventory" {
   file_permission = "0644"
   content = templatefile("${path.module}/inventory.tftpl", {
     ssh_user         = var.ssh_user
+    subnet_cidr      = var.subnet_cidr
+    network_mtu      = var.network_mtu
     private_key_path = pathexpand(var.private_key_path)
     groups = [
       for group in local.inventory_groups : {

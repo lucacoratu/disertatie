@@ -1,0 +1,29 @@
+# Managed by Ansible (evaluation/ansible/roles/ntp_server)
+# NTP server of the evaluation setup: synchronizes with the public NTP servers and serves the
+# private subnet {{ subnet_cidr }}.
+
+# Public NTP servers (the servers given by DHCP are not used)
+{% for pool in ntp_upstream_pools %}
+pool {{ pool }} iburst maxsources 4
+{% endfor %}
+
+# The clients of the private subnet
+allow {{ subnet_cidr }}
+
+{% if ntp_server_orphan_stratum %}
+# If the public servers cannot be reached, keep serving the local clock, so that the virtual
+# machines stay synchronized with each other (the correlation needs the same clock, not the exact time)
+local stratum {{ ntp_server_orphan_stratum }} orphan
+{% endif %}
+
+driftfile /var/lib/chrony/chrony.drift
+ntsdumpdir /var/lib/chrony
+keyfile /etc/chrony/chrony.keys
+leapsectz right/UTC
+
+# Step the clock during the first updates if it is wrong by more than 1 second, then only slew it
+makestep 1.0 3
+rtcsync
+
+logdir /var/log/chrony
+log tracking measurements statistics

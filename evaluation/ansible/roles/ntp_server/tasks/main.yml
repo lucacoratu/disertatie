@@ -1,0 +1,54 @@
+# The NTP server of the setup: chrony synchronizes with the public NTP servers in ntp_upstream_pools
+# and serves the time to the private subnet. All the other virtual machines use only this server
+# (role ntp_client), so the timestamps of their logs and metrics can be correlated.
+- name: Read the time zone
+  ansible.builtin.command: timedatectl show --property=Timezone --value
+  register: ntp_current_timezone
+  changed_when: false
+
+- name: Set the time zone
+  ansible.builtin.command: timedatectl set-timezone {{ ntp_timezone }}
+  when: ntp_current_timezone.stdout != ntp_timezone
+
+- name: Install chrony (it replaces systemd-timesyncd)
+  ansible.builtin.apt:
+    name: chrony
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Stop systemd-timesyncd, if it is still installed
+  ansible.builtin.service:
+    name: systemd-timesyncd
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: Write the chrony configuration
+  ansible.builtin.template:
+    src: chrony.conf.j2
+    dest: /etc/chrony/chrony.conf
+    mode: "0644"
+  notify: Restart chrony
+
+- name: Start chrony at boot
+  ansible.builtin.service:
+    name: chrony
+    state: started
+    enabled: true
+
+- name: Apply the configuration before waiting for the synchronization
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait until the clock is synchronized with the public NTP servers
+  ansible.builtin.command: chronyc waitsync {{ ntp_sync_tries }} {{ ntp_sync_max_correction }}
+  changed_when: false
+
+- name: Show the synchronization state
+  ansible.builtin.command: chronyc tracking
+  register: ntp_tracking
+  changed_when: false
+
+- name: Print the synchronization state
+  ansible.builtin.debug:
+    msg: "{{ ntp_tracking.stdout_lines }}"

@@ -1,0 +1,18 @@
+# Managed by Ansible (evaluation/ansible/roles/honeyai)
+# HoneyAI {{ honeyai_version }}, HTTP only, with an OpenAI-compatible LLM server (vLLM): {{ honeyai_llm_url }}
+name: honeyai
+
+services:
+  honeyai:
+    build: ./src-{{ honeyai_version }}
+    image: honeyai:{{ honeyai_version[:12] }}
+    environment:
+      # The openai provider of HoneyAI needs a key; vLLM started without --api-key ignores it
+      OPENAI_KEY: "{{ honeyai_llm_api_key }}"
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./logs:/app/logs
+    ports:
+      # HoneyAI listens on 8081 inside the container (it runs as a non-root user)
+      - "{{ honeyai_port }}:8081"
+    restart: unless-stopped

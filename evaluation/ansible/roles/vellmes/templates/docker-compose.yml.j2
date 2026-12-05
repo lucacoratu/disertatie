@@ -1,0 +1,22 @@
+# Managed by Ansible (evaluation/ansible/roles/vellmes)
+# VelLMes {{ vellmes_version }}, HTTP personality, with an OpenAI-compatible LLM server (vLLM): {{ vellmes_llm_server_url }}
+name: vellmes
+
+services:
+  vellmes-http:
+    build: ./build
+    image: vellmes:{{ vellmes_version }}
+    environment:
+      # Read by the openai library: the requests go to vLLM instead of api.openai.com
+      OPENAI_BASE_URL: "{{ vellmes_llm_server_url }}"
+      VELLMES_MODEL: "{{ vellmes_llm_model }}"
+      VELLMES_TEMPERATURE: "{{ vellmes_llm_temperature }}"
+      VELLMES_MAX_TOKENS: "{{ vellmes_llm_max_tokens }}"
+      VELLMES_PORT: "{{ vellmes_port }}"
+    volumes:
+      - ./.env:/opt/vellmes/.env:ro
+      - ./work:/opt/vellmes/work
+      - ./logs:/opt/vellmes/logs
+    ports:
+      - "{{ vellmes_port }}:{{ vellmes_port }}"
+    restart: unless-stopped

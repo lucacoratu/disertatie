@@ -4,8 +4,19 @@ variable "cloud" {
   default     = ""
 }
 
+variable "endpoint_type" {
+  description = "The endpoints of the service catalog used by Terraform: public, internal or admin. It must match \"interface\" in clouds.yaml (Terraform does not read it from there)"
+  type        = string
+  default     = "public"
+
+  validation {
+    condition     = contains(["public", "internal", "admin"], var.endpoint_type)
+    error_message = "The endpoint type must be public, internal or admin."
+  }
+}
+
 variable "name_prefix" {
-  description = "Prefix added to the names of all the created resources"
+  description = "Prefix of the names of the virtual machines, their ports and the key pair (<name_prefix>-<vm>, <name_prefix>-key). The network, the subnet and the router are named by network_name and subnet_router_name"
   type        = string
   default     = "doctorat"
 }
@@ -20,6 +31,18 @@ variable "ssh_user" {
   description = "The user used by Ansible to connect to the virtual machines (depends on the image)"
   type        = string
   default     = "ubuntu"
+}
+
+variable "ntp_flavor" {
+  description = "The flavor of the NTP server virtual machine (chrony needs very few resources)"
+  type        = string
+  default     = "m1.small"
+}
+
+variable "ntp_volume_size" {
+  description = "The size in GB of the boot volume of the NTP server virtual machine"
+  type        = number
+  default     = 20
 }
 
 variable "central_flavor" {
@@ -59,7 +82,7 @@ variable "applications_volume_size" {
 }
 
 variable "solutions" {
-  description = "The names of the virtual machines of the other solutions compared with the honeypot (they get the addresses .101, .102, ... of the subnet)"
+  description = "The names of the virtual machines of the other solutions compared with the honeypot"
   type        = list(string)
   default     = ["solution-1", "solution-2", "solution-3", "solution-4"]
 
@@ -71,9 +94,9 @@ variable "solutions" {
   validation {
     condition = alltrue([
       for name in var.solutions :
-      can(regex("^[a-z0-9][a-z0-9-]*$", name)) && !contains(["central", "agent", "applications", "monitoring", "attacker", "legitimate-user"], name)
+      can(regex("^[a-z0-9][a-z0-9-]*$", name)) && !contains(["ntp", "central", "agent", "applications", "monitoring", "attacker", "legitimate-user"], name)
     ])
-    error_message = "The names of the solutions must contain lowercase letters, digits and dashes, and must differ from the other virtual machines (central, agent, applications, monitoring, attacker, legitimate-user)."
+    error_message = "The names of the solutions must contain lowercase letters, digits and dashes, and must differ from the other virtual machines (ntp, central, agent, applications, monitoring, attacker, legitimate-user)."
   }
 }
 
@@ -89,12 +112,6 @@ variable "solution_volume_size" {
   default     = 30
 }
 
-variable "solution_public_ports" {
-  description = "The ports of the solution virtual machines open to the Internet (empty to reach them only from the private network)"
-  type        = list(number)
-  default     = [80]
-}
-
 variable "monitoring_flavor" {
   description = "The flavor of the monitoring virtual machine (Prometheus and Grafana)"
   type        = string
@@ -108,13 +125,13 @@ variable "monitoring_volume_size" {
 }
 
 variable "grafana_port" {
-  description = "The port of Grafana, open to admin_cidrs"
+  description = "The port of Grafana (used in the outputs, must match grafana_port in Ansible)"
   type        = number
   default     = 3000
 }
 
 variable "prometheus_port" {
-  description = "The port of Prometheus, open to admin_cidrs"
+  description = "The port of Prometheus (used in the outputs, must match prometheus_port in Ansible)"
   type        = number
   default     = 9090
 }
@@ -148,15 +165,28 @@ variable "external_network_name" {
   type        = string
 }
 
+variable "network_name" {
+  description = "The name of the private network of the virtual machines"
+  type        = string
+  default     = "adaptive_honeypot_testing_network"
+}
+
+variable "network_mtu" {
+  description = "The MTU of the private network, given to the virtual machines by DHCP and used by Docker (Ansible). It must be below the path MTU to the Internet: on a path smaller than the MTU, large packets (for example TLS certificates) are dropped and HTTPS connections time out"
+  type        = number
+  default     = 1400
+}
+
+variable "subnet_router_name" {
+  description = "The name of the private subnet and of the router"
+  type        = string
+  default     = "adaptive_honeypot_testing"
+}
+
 variable "subnet_cidr" {
-  description = "The CIDR of the private subnet created for the virtual machines (at least a /24: the virtual machines use fixed host numbers up to .150 and DHCP uses .200 - .250)"
+  description = "The CIDR of the private subnet created for the virtual machines (the addresses are allocated by DHCP)"
   type        = string
   default     = "10.20.0.0/24"
-
-  validation {
-    condition     = can(cidrhost(var.subnet_cidr, 250)) && tonumber(split("/", var.subnet_cidr)[1]) <= 24
-    error_message = "The subnet must be a /24 or larger."
-  }
 }
 
 variable "dns_nameservers" {
@@ -175,18 +205,6 @@ variable "private_key_path" {
   description = "The path of the SSH private key used by Ansible (written in the generated inventory)"
   type        = string
   default     = "~/.ssh/id_ed25519"
-}
-
-variable "admin_cidrs" {
-  description = "The networks allowed to access SSH, the dashboard and the API (the dashboard opens a WebSocket connection to the API from the browser), Grafana and Prometheus"
-  type        = list(string)
-  default     = ["0.0.0.0/0"]
-}
-
-variable "honeypot_ports" {
-  description = "The ports of the honeypot agent open to the Internet (one agent for every application: DVWA on 80, Juice Shop on 3000, see applications in ansible/group_vars/all.yml)"
-  type        = list(number)
-  default     = [80, 3000]
 }
 
 variable "boot_from_volume" {

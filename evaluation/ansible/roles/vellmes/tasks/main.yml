@@ -1,0 +1,114 @@
+# VelLMes (https://github.com/stratosphereips/VelLMes-AI-Deception-Framework), an LLM-based honeypot,
+# compared with the honeypot. Only its HTTP personality is deployed: it emulates an HTTP server reached
+# with telnet, one VelLMes session for every TCP connection on vellmes_port. The LLM is vLLM, through
+# the OpenAI-compatible API (OPENAI_BASE_URL).
+- name: Check the LLM settings
+  ansible.builtin.assert:
+    that:
+      - vellmes_llm_server_url | length > 0
+      - vellmes_llm_model | length > 0
+    fail_msg: >-
+      Set vllm_base_url (the OpenAI-compatible base URL of vLLM, for example http://<host>:8000/v1) and
+      vllm_model (the model name served by vLLM) in group_vars/all.yml
+
+- name: Create the directories of VelLMes
+  ansible.builtin.file:
+    path: "{{ project_dir }}/vellmes/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - build/src
+    - work
+    - logs
+
+- name: Download the source of the VelLMes release
+  ansible.builtin.get_url:
+    url: "{{ vellmes_source_url }}"
+    dest: "{{ project_dir }}/vellmes/vellmes-{{ vellmes_version }}.tar.gz"
+    checksum: "{{ vellmes_source_checksum }}"
+    mode: "0644"
+  register: vellmes_archive
+
+# The source directory is replaced when the archive changes (another vellmes_version)
+- name: Remove the source of the previous version
+  ansible.builtin.file:
+    path: "{{ project_dir }}/vellmes/build/src"
+    state: absent
+  when: vellmes_archive is changed
+
+- name: Create the source directory
+  ansible.builtin.file:
+    path: "{{ project_dir }}/vellmes/build/src"
+    state: directory
+    mode: "0755"
+
+- name: Extract the source of the VelLMes release
+  ansible.builtin.unarchive:
+    src: "{{ project_dir }}/vellmes/vellmes-{{ vellmes_version }}.tar.gz"
+    dest: "{{ project_dir }}/vellmes/build/src"
+    remote_src: true
+    extra_opts:
+      - --strip-components=1
+    creates: "{{ project_dir }}/vellmes/build/src/VelLMes.py"
+
+- name: Write the files of the VelLMes image
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ project_dir }}/vellmes/build/{{ item.dest }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: Dockerfile.j2, dest: Dockerfile, mode: "0644" }
+    - { src: entrypoint.sh.j2, dest: entrypoint.sh, mode: "0755" }
+    - { src: session.sh.j2, dest: session.sh, mode: "0755" }
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Write the environment file of VelLMes
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ project_dir }}/vellmes/.env"
+    mode: "0644"
+
+- name: Write the Compose file of VelLMes
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ project_dir }}/vellmes/docker-compose.yml"
+    mode: "0644"
+
+- name: Check that the LLM server answers and serves the model
+  ansible.builtin.uri:
+    url: "{{ vellmes_llm_server_url | regex_replace('/+$', '') }}/models"
+    headers:
+      Authorization: "Bearer {{ vellmes_llm_api_key }}"
+    return_content: true
+    timeout: 10
+  register: vellmes_llm_models
+  failed_when: false
+
+- name: Warn if the LLM server cannot be used (VelLMes starts, but the sessions end with errors)
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ vellmes_llm_server_url }}/models
+      {{ 'does not answer: ' ~ (vellmes_llm_models.msg | default('')) if vellmes_llm_models.status | default(-1) != 200
+         else 'does not list the model ' ~ vellmes_llm_model ~ ' (served: ' ~ (vellmes_llm_models.json.data | default([]) | map(attribute='id') | join(', ')) ~ ')' }}
+  when: >-
+    vellmes_llm_models.status | default(-1) != 200 or
+    vellmes_llm_model not in (vellmes_llm_models.json.data | default([]) | map(attribute='id') | list)
+
+- name: Build the VelLMes image and start VelLMes
+  community.docker.docker_compose_v2:
+    project_src: "{{ project_dir }}/vellmes"
+    build: always
+    state: present
+    remove_orphans: true
+    recreate: always
+
+- name: Wait for VelLMes to listen on its port
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ vellmes_port }}"
+    timeout: 120
+
+- name: Show the address of VelLMes
+  ansible.builtin.debug:
+    msg: "VelLMes {{ vellmes_version }} (HTTP): {{ ansible_host }}:{{ vellmes_port }} (private: {{ private_ip }}:{{ vellmes_port }})"
