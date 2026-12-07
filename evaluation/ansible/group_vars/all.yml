@@ -122,7 +122,7 @@ ntp_sync_max_correction: 0.1
 #   vllm_base_url: the base URL of the API, ending in /v1 (for example http://10.0.0.5:8000/v1)
 #   vllm_model:    the model name served by vLLM (GET /v1/models, the --served-model-name of vLLM)
 #   vllm_api_key:  any value when vLLM runs without --api-key (Galah requires a value)
-vllm_base_url: "http://10.13.0.106:8002"
+vllm_base_url: "http://10.13.0.106:8001/v1"
 vllm_model: "Qwen/Qwen3-30B-A3B-Instruct-2507"
 vllm_api_key: qwen-local-key
 
